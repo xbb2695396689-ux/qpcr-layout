@@ -35,7 +35,7 @@
         .hidden { display: none !important; }
         #stashIndicator { font-size: 11px; background: #52c41a; color: white; padding: 2px 8px; border-radius: 10px; margin-left: 5px; display: none; }
         .group-row { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; background: #f9f9fb; padding: 10px 15px; border-radius: 10px; border-left: 4px solid #d2d2d7; }
-        .col-avg, .col-raw, .col-norm { min-width: 70px; }
+        .col-avg, .col-delta, .col-control, .col-ddct, .col-raw, .col-norm { min-width: 70px; }
         .anova-card { margin-top: 20px; border-top: 2px solid #eee; padding-top: 20px; }
         .stats-table { width: 100%; border-collapse: collapse; background: #fff; font-size: 12px; border: 1px solid #e5e5ea; border-radius: 8px; overflow: hidden; }
         .stats-table th { background: #f9f9fb; padding: 10px; color: #1d1d1f; border-bottom: 1px solid #eee; }
@@ -103,11 +103,19 @@
             <input type="range" min="40" max="150" value="70" oninput="applyWebWidth(this.value)" style="cursor:pointer;">
         </div>
 
+        <div style="display:inline-flex; align-items:center; gap:6px; background:#f2f2f7; padding:4px 10px; border-radius:8px; border:1px solid #d2d2d7;">
+            <span style="font-size:11px; color:#666;">全局小数位数</span>
+            <input type="number" id="ctDigits" min="0" max="10" step="1" value="3" style="width:45px;" onchange="applyCtDigits()">
+            <button class="btn btn-clear" onclick="applyCtDigits()">应用</button>
+        </div>
         <button class="btn btn-warn" onclick="clearData(false)">🧹 清空当前目的基因</button>
         <div style="margin-left:auto; font-size:12px; display:flex; gap:15px;">
             <label><input type="checkbox" id="toggleAvg" checked onchange="toggle()"> 均值</label>
-            <label><input type="checkbox" id="toggleRaw" checked onchange="toggle()"> 2^-ΔCt</label>
-            <label><input type="checkbox" id="toggleNorm" checked onchange="toggle()"> 标准化</label>
+            <label><input type="checkbox" id="toggledelta" checked onchange="toggle()"> ΔCt</label>
+            <label><input type="checkbox" id="togglecontrol" checked onchange="toggle()"> 对照组 ΔCt</label>
+            <label><input type="checkbox" id="toggleddct" checked onchange="toggle()"> ΔΔCt</label>
+            <label><input type="checkbox" id="toggleRaw" checked onchange="toggle()"> 2^-ΔΔCt</label>
+            <label><input type="checkbox" id="toggleNorm" checked onchange="toggle()"> 归一化</label>
         </div>
         <button class="btn" style="background:var(--success); color:white; margin-left:auto;" onclick="exportExcel()">📥 导出(合并暂存) Excel</button>
     </div>
@@ -131,6 +139,34 @@
 let curRep, curGeneNames, refName;
 let stashedData = []; 
 let lastPValues = {};
+let ctDigits = 3;
+
+function formatCt(value) {
+    const text = String(value ?? '').trim();
+    if (!text || !Number.isFinite(Number(text))) return text;
+    return Number(text).toFixed(ctDigits);
+}
+
+function finishCt(input) {
+    input.value = formatCt(input.value);
+    calc();
+}
+
+function applyCtDigits() {
+    const input = document.getElementById('ctDigits');
+    const n = input.valueAsNumber;
+    ctDigits = Number.isFinite(n) ? Math.max(0, Math.min(10, Math.trunc(n))) : ctDigits;
+    input.value = ctDigits;
+    document.querySelectorAll('.ref-in, .tar-in').forEach(i => i.value = formatCt(i.value));
+    stashedData.forEach(bundle => bundle.rows.forEach(row => row.cts = row.cts.map(formatCt)));
+    calc();
+}
+
+function ctExcelStyle(errorStyle) {
+    const numberFormat = 'mso-number-format:"' + (ctDigits ? '0.' + '0'.repeat(ctDigits) : '0') + '";';
+    const error = errorStyle ? 'background-color:#FFF1F0; color:#FF4D4F;' : '';
+    return `style='${numberFormat}${error}'`;
+}
 
 function setRef(name) { document.getElementById('refGeneName').value = name; }
 
@@ -182,9 +218,9 @@ function initTable() {
     refName = document.getElementById('refGeneName').value;
     
     let h1 = `<tr><th rowspan="3" style="width:100px;">分组<div class="resizer"></div></th><th rowspan="3" style="width:120px;">样本<div class="resizer"></div></th><th colspan="${curRep + 1}" class="ref-header-main ref-area">${refName}</th>`;
-    curGeneNames.forEach((n, gi) => { h1 += `<th colspan="${curRep + 3}" class="gene-header-main gene-header" style="padding:0;"><input type="text" class="gene-name-edit" value="${n}" oninput="syncGeneName(this, ${gi})"></th>`; });
+    curGeneNames.forEach((n, gi) => { h1 += `<th colspan="${curRep + 6}" class="gene-header-main gene-header" style="padding:0;"><input type="text" class="gene-name-edit" value="${n}" oninput="syncGeneName(this, ${gi})"></th>`; });
     h1 += `</tr><tr><th colspan="${curRep}" class="ref-area">Ct值</th><th rowspan="2" class="col-avg ref-area">Avg</th>`;
-    curGeneNames.forEach(n => h1 += `<th colspan="${curRep}">${n} Ct</th><th rowspan="2" class="col-avg">Avg</th><th rowspan="2" class="col-raw">2^-ΔCt</th><th rowspan="2" class="col-norm">标准化</th>`);
+    curGeneNames.forEach(n => h1 += `<th colspan="${curRep}">${n} Ct</th><th rowspan="2" class="col-avg">Avg</th><th rowspan="2" class="col-delta">ΔCt</th><th rowspan="2" class="col-control">对照组 ΔCt</th><th rowspan="2" class="col-ddct">ΔΔCt</th><th rowspan="2" class="col-raw">2^-ΔΔCt</th><th rowspan="2" class="col-norm">归一化</th>`);
     h1 += `</tr><tr>`;
     for(let j=1; j<=curRep; j++) h1 += `<th class="ref-area">R${j}</th>`;
     curGeneNames.forEach(() => { for(let j=1; j<=curRep; j++) h1 += `<th>R${j}</th>`; });
@@ -197,17 +233,17 @@ function initTable() {
         const count = parseInt(gr.querySelector('.group-count').value);
         for(let i=0; i<count; i++) {
             rows += `<tr class="data-row" data-group="${gIdx}" data-sample-idx="${i}">${i===0 ? `<td rowspan="${count+1}" class="group-td" style="background:#f9f9f9; text-align:center; font-weight:bold; border-right:1.5px solid #d2d2d7;">${name}</td>` : ''}<td><input type="text" class="cell-input s-name" value="S${i+1}"></td>`;
-            for(let j=0; j<curRep; j++) rows += `<td class="ref-area"><input type="text" class="cell-input ref-in" oninput="calc()"></td>`;
+            for(let j=0; j<curRep; j++) rows += `<td class="ref-area"><input type="text" class="cell-input ref-in" oninput="calc()" onblur="finishCt(this)"></td>`;
             rows += `<td class="res-ref-avg col-avg ref-area" style="text-align:center;">-</td>`;
             curGeneNames.forEach((n, gi) => {
-                for(let j=1; j<=curRep; j++) rows += `<td data-gene-col="${gi}"><input type="text" class="cell-input tar-in" data-gene="${gi}" oninput="calc()"></td>`;
-                rows += `<td class="res-tar-avg col-avg" data-gene="${gi}" data-gene-col="${gi}" style="text-align:center;">-</td><td class="res-raw-val col-raw" data-gene="${gi}" data-gene-col="${gi}" style="text-align:center;">-</td><td class="res-norm col-norm" data-gene="${gi}" data-gene-col="${gi}" style="text-align:center; font-weight:bold;">-</td>`;
+                for(let j=1; j<=curRep; j++) rows += `<td data-gene-col="${gi}"><input type="text" class="cell-input tar-in" data-gene="${gi}" oninput="calc()" onblur="finishCt(this)"></td>`;
+                rows += `<td class="res-tar-avg col-avg" data-gene="${gi}" data-gene-col="${gi}" style="text-align:center;">-</td><td class="res-delta col-delta" data-gene="${gi}" data-gene-col="${gi}" style="text-align:center;">-</td><td class="res-control col-control" data-gene="${gi}" data-gene-col="${gi}" style="text-align:center;">-</td><td class="res-ddct col-ddct" data-gene="${gi}" data-gene-col="${gi}" style="text-align:center;">-</td><td class="res-raw-val col-raw" data-gene="${gi}" data-gene-col="${gi}" style="text-align:center;">-</td><td class="res-norm col-norm" data-gene="${gi}" data-gene-col="${gi}" style="text-align:center; font-weight:bold;">-</td>`;
             });
             rows += `</tr>`;
         }
         rows += `<tr class="group-avg-row" data-group-avg="${gIdx}"><td style="text-align:center; color:#666; font-size:11px;">组均值:</td><td colspan="${curRep + 1}" class="ref-area"></td>`;
         curGeneNames.forEach((n, gi) => { 
-            rows += `<td colspan="${curRep + 1}" data-gene-col="${gi}"></td><td class="res-group-raw col-raw" data-gene="${gi}" data-gene-col="${gi}" style="text-align:center;">-</td><td class="res-group-norm col-norm" data-gene="${gi}" data-gene-col="${gi}" style="text-align:center;">-</td>`; 
+            rows += `<td colspan="${curRep + 4}" data-gene-col="${gi}"></td><td class="res-group-raw col-raw" data-gene="${gi}" data-gene-col="${gi}" style="text-align:center;"></td><td class="res-group-norm col-norm" data-gene="${gi}" data-gene-col="${gi}" style="text-align:center;">-</td>`; 
         });
         rows += `</tr>`;
     });
@@ -316,7 +352,7 @@ function calc() {
         const refRange = refVs.length > 1 ? (Math.max(...refVs) - Math.min(...refVs)) : 0;
         refInputs.forEach(i => i.classList.toggle('ct-error', refRange > 0.5));
         
-        row.querySelector('.res-ref-avg').innerText = isNaN(aRef) ? '-' : aRef.toFixed(2);
+        row.querySelector('.res-ref-avg').innerText = isNaN(aRef) ? '-' : aRef.toFixed(ctDigits);
         matrix[rIdx] = [];
     
         curGeneNames.forEach((n, gi) => {
@@ -328,25 +364,39 @@ function calc() {
             const tarRange = tarVs.length > 1 ? (Math.max(...tarVs) - Math.min(...tarVs)) : 0;
             tarInputs.forEach(i => i.classList.toggle('ct-error', tarRange > 0.5));
         
-            const raw = (isNaN(aRef) || isNaN(aTar)) ? NaN : Math.pow(2, aRef - aTar);
-            row.querySelector(`.res-tar-avg[data-gene="${gi}"]`).innerText = isNaN(aTar) ? '-' : aTar.toFixed(2);
-            row.querySelector(`.res-raw-val[data-gene="${gi}"]`).innerText = isNaN(raw) ? '-' : raw.toFixed(6);
-            matrix[rIdx][gi] = raw;
+            const deltaCt = (isNaN(aRef) || isNaN(aTar)) ? NaN : aTar - aRef;
+            row.querySelector(`.res-tar-avg[data-gene="${gi}"]`).innerText = isNaN(aTar) ? '-' : aTar.toFixed(ctDigits);
+            matrix[rIdx][gi] = deltaCt;
         });
     });
     curGeneNames.forEach((n, gi) => {
         let s=0, c=0; rows.forEach((r, idx) => { if(r.dataset.group === "0" && !isNaN(matrix[idx][gi])) { s += matrix[idx][gi]; c++; } });
         baseline[gi] = s/c;
     });
+    const controlRawMean = curGeneNames.map((n, gi) => {
+        let sum = 0, count = 0;
+        rows.forEach((row, idx) => {
+            const raw = Math.pow(2, -(matrix[idx][gi] - baseline[gi]));
+            if(row.dataset.group === "0" && Number.isFinite(raw)) { sum += raw; count++; }
+        });
+        return count ? sum / count : NaN;
+    });
     let groupStats = {}, anovaRawData = {};
     rows.forEach((row, rIdx) => {
         const gIdx = row.dataset.group; 
         if(!groupStats[gIdx]) groupStats[gIdx] = Array.from({length: curGeneNames.length}, () => ({rawSum:0, normSum:0, count:0}));
         curGeneNames.forEach((n, gi) => {
-            const norm = matrix[rIdx][gi] / (baseline[gi] || 1);
-            row.querySelector(`.res-norm[data-gene="${gi}"]`).innerText = isNaN(norm) ? '-' : norm.toFixed(4);
+            const delta = matrix[rIdx][gi];
+            const ddct = delta - baseline[gi];
+            row.querySelector(`.res-delta[data-gene="${gi}"]`).innerText = isNaN(delta) ? '-' : delta.toFixed(ctDigits);
+            row.querySelector(`.res-control[data-gene="${gi}"]`).innerText = (rIdx === 0 && !isNaN(baseline[gi])) ? baseline[gi].toFixed(ctDigits) : '';
+            row.querySelector(`.res-ddct[data-gene="${gi}"]`).innerText = isNaN(ddct) ? '-' : ddct.toFixed(ctDigits);
+            const raw = Math.pow(2, -ddct);
+            row.querySelector(`.res-raw-val[data-gene="${gi}"]`).innerText = isNaN(raw) ? '-' : raw.toFixed(ctDigits);
+            const norm = Number.isFinite(raw) && controlRawMean[gi] > 0 ? raw / controlRawMean[gi] : NaN;
+            row.querySelector(`.res-norm[data-gene="${gi}"]`).innerText = isNaN(norm) ? '-' : norm.toFixed(ctDigits);
             if(!isNaN(norm)) { 
-                groupStats[gIdx][gi].rawSum += matrix[rIdx][gi]; groupStats[gIdx][gi].normSum += norm; groupStats[gIdx][gi].count++; 
+                groupStats[gIdx][gi].rawSum += raw; groupStats[gIdx][gi].normSum += norm; groupStats[gIdx][gi].count++; 
                 if(!anovaRawData[gi]) anovaRawData[gi] = {}; if(!anovaRawData[gi][gIdx]) anovaRawData[gi][gIdx] = [];
                 anovaRawData[gi][gIdx].push(norm);
             }
@@ -356,10 +406,10 @@ function calc() {
         const gIdx = avgRow.dataset.groupAvg;
         curGeneNames.forEach((n, gi) => {
             const stats = groupStats[gIdx] ? groupStats[gIdx][gi] : null;
-            const rawAvg = (stats && stats.count > 0) ? stats.rawSum / stats.count : NaN;
             const normAvg = (stats && stats.count > 0) ? stats.normSum / stats.count : NaN;
-            avgRow.querySelector(`.res-group-raw[data-gene="${gi}"]`).innerText = isNaN(rawAvg) ? '-' : rawAvg.toFixed(6);
-            avgRow.querySelector(`.res-group-norm[data-gene="${gi}"]`).innerText = isNaN(normAvg) ? '-' : normAvg.toFixed(4);
+            const rawAvg = (stats && stats.count > 0) ? stats.rawSum / stats.count : NaN;
+            avgRow.querySelector(`.res-group-raw[data-gene="${gi}"]`).innerText = isNaN(rawAvg) ? '-' : rawAvg.toFixed(ctDigits);
+            avgRow.querySelector(`.res-group-norm[data-gene="${gi}"]`).innerText = isNaN(normAvg) ? '-' : normAvg.toFixed(ctDigits);
         });
     });
     renderAnovaTable(anovaRawData);
@@ -376,7 +426,7 @@ function updateCellTooltips() {
             let pStr = "暂无对比数据";
             if(lastPValues[geneIdx]) {
                 const pItem = lastPValues[geneIdx].find(p => p.comp === `0vs${gIdx}`);
-                if(pItem) pStr = `显著性 (vs 对照组):\nP值: ${pItem.p.toFixed(4)}\n状态: ${getSigStars(pItem.p)}`;
+                if(pItem) pStr = `显著性 (vs 对照组):\nP值: ${pItem.p.toFixed(ctDigits)}\n状态: ${getSigStars(pItem.p)}`;
             }
             cell.setAttribute('data-p-tip', pStr);
         }
@@ -396,7 +446,7 @@ function renderAnovaTable(anovaRawData) {
             html += `<tr><td style="font-weight:600;">${groupNames[i]} vs ${groupNames[j]}</td>`;
             curGeneNames.forEach((n, gi) => {
                 let p = 1; if(lastPValues[gi]) { let match = lastPValues[gi].find(pItem => pItem.comp === `${i}vs${j}`); if(match) p = match.p; }
-                let star = getSigStars(p); html += `<td>${p === 1 ? '-' : p.toFixed(4)} <span class="sig-star">${star}</span></td>`;
+                let star = getSigStars(p); html += `<td>${p === 1 ? '-' : p.toFixed(ctDigits)} <span class="sig-star">${star}</span></td>`;
             });
             html += `</tr>`;
         }
@@ -448,14 +498,20 @@ function stashCurrentBatch() {
 function toggle() {
     if(!curRep) return;
     const showAvg = document.getElementById('toggleAvg').checked;
+    const showdelta = document.getElementById('toggledelta').checked;
+    const showcontrol = document.getElementById('togglecontrol').checked;
+    const showddct = document.getElementById('toggleddct').checked;
     const showRaw = document.getElementById('toggleRaw').checked;
     const showNorm = document.getElementById('toggleNorm').checked;
     
     document.querySelectorAll('.col-avg').forEach(e => e.classList.toggle('hidden', !showAvg));
+    document.querySelectorAll('.col-delta').forEach(e => e.classList.toggle('hidden', !showdelta));
+    document.querySelectorAll('.col-control').forEach(e => e.classList.toggle('hidden', !showcontrol));
+    document.querySelectorAll('.col-ddct').forEach(e => e.classList.toggle('hidden', !showddct));
     document.querySelectorAll('.col-raw').forEach(e => e.classList.toggle('hidden', !showRaw));
     document.querySelectorAll('.col-norm').forEach(e => e.classList.toggle('hidden', !showNorm));
 
-    const activeStatsCount = (showAvg ? 1 : 0) + (showRaw ? 1 : 0) + (showNorm ? 1 : 0);
+    const activeStatsCount = (showAvg ? 1 : 0) + (showdelta ? 1 : 0) + (showcontrol ? 1 : 0) + (showddct ? 1 : 0) + (showRaw ? 1 : 0) + (showNorm ? 1 : 0);
     const newGeneColspan = curRep + activeStatsCount;
     const newRefColspan = curRep + (showAvg ? 1 : 0);
 
@@ -471,7 +527,7 @@ function toggle() {
         if(refCell) refCell.setAttribute('colspan', newRefColspan);
         row.querySelectorAll('td[data-gene-col][colspan]').forEach(td => {
             if(!td.classList.contains('res-group-raw') && !td.classList.contains('res-group-norm')) {
-                td.setAttribute('colspan', curRep + (showAvg ? 1 : 0));
+                td.setAttribute('colspan', curRep + (showAvg ? 1 : 0) + (showdelta ? 1 : 0) + (showcontrol ? 1 : 0) + (showddct ? 1 : 0));
             }
         });
     });
@@ -509,7 +565,7 @@ function bindPaste() {
             const targetInputs = Array.from(targetRow.querySelectorAll('input.cell-input'));
             cells.forEach((val, j) => {
                 const targetInput = targetInputs[startColIndex + j];
-                if (targetInput) targetInput.value = val.trim();
+                if (targetInput) targetInput.value = targetInput.matches('.ref-in, .tar-in') ? formatCt(val) : val.trim();
             });
         });
         calc();
@@ -530,14 +586,15 @@ function exportExcel() {
     const rep = curRep;
     
     let h1 = `<tr><th rowspan="3">分组</th><th rowspan="3">样本</th><th colspan="${rep + 1}">${refName}</th>`;
-    finalGeneBundles.forEach(b => h1 += `<th colspan="${rep + 3}" style="background-color:#FFFF00; font-weight:bold;">${b.name}</th>`);
+    finalGeneBundles.forEach(b => h1 += `<th colspan="${rep + 6}" style="background-color:#FFFF00; font-weight:bold;">${b.name}</th>`);
     h1 += `</tr><tr><th colspan="${rep}">Ct值</th><th rowspan="2">Avg</th>`;
-    finalGeneBundles.forEach(b => h1 += `<th colspan="${rep}">${b.name} Ct</th><th rowspan="2">Avg</th><th rowspan="2">2^-ΔCt</th><th rowspan="2">标准化</th>`);
+    finalGeneBundles.forEach(b => h1 += `<th colspan="${rep}">${b.name} Ct</th><th rowspan="2">Avg</th><th rowspan="2">ΔCt</th><th rowspan="2">对照组 ΔCt</th><th rowspan="2">ΔΔCt</th><th rowspan="2">2^-ΔΔCt</th><th rowspan="2">归一化</th>`);
     h1 += `</tr><tr>`;
     for(let j=1; j<=rep; j++) h1 += `<th>R${j}</th>`;
     finalGeneBundles.forEach(() => { for(let j=1; j<=rep; j++) h1 += `<th>R${j}</th>`; });
     h1 += `</tr>`;
 
+    const controlEndRow = 3 + parseInt(document.querySelector('.group-row .group-count').value);
     let bHtml = '';
     const controlAvgRowIndices = []; 
     let excelRowTracker = 4; 
@@ -556,17 +613,23 @@ function exportExcel() {
             if(sIdx === 0) bHtml += `<td rowspan="${gSize+1}" style="text-align:center; font-weight:bold;">${gName}</td>`;
             bHtml += `<td>${currentRow ? currentRow.querySelector('.s-name').value : 'S'+(sIdx+1)}</td>`;
             const refAvgCol = getColLetter(rep + 2);
-            for(let j=0; j<rep; j++) bHtml += `<td ${refErrStyle}>${currentRow ? currentRow.querySelectorAll('.ref-in')[j].value : ''}</td>`;
+            for(let j=0; j<rep; j++) bHtml += `<td ${ctExcelStyle(refErrStyle)}>${currentRow ? formatCt(currentRow.querySelectorAll('.ref-in')[j].value) : ''}</td>`;
             bHtml += `<td>=AVERAGE(${getColLetter(2)}${excelRowTracker}:${getColLetter(rep+1)}${excelRowTracker})</td>`;
             finalGeneBundles.forEach((bundle, bIdx) => {
                 const bundleData = bundle.rows.find(r => r.gIdx == gIdx && r.sIdx == sIdx);
                 const tarValues = bundleData ? bundleData.cts.map(v => parseFloat(v)).filter(v => !isNaN(v)) : [];
                 const tarErrStyle = (tarValues.length > 1 && (Math.max(...tarValues) - Math.min(...tarValues)) > 0.5) ? 'style="background-color:#FFF1F0; color:#FF4D4F;"' : '';
-                const geneStartColIdx = (rep + 3) + (bIdx * (rep + 3)); 
-                for(let j=0; j<rep; j++) bHtml += `<td ${tarErrStyle}>${bundleData ? bundleData.cts[j] : ''}</td>`;
+                const geneStartColIdx = (rep + 3) + (bIdx * (rep + 6)); 
+                for(let j=0; j<rep; j++) bHtml += `<td ${ctExcelStyle(tarErrStyle)}>${bundleData ? formatCt(bundleData.cts[j]) : ''}</td>`;
                 const geneAvgCol = getColLetter(geneStartColIdx + rep);
                 bHtml += `<td>=AVERAGE(${getColLetter(geneStartColIdx)}${excelRowTracker}:${getColLetter(geneStartColIdx + rep - 1)}${excelRowTracker})</td>`;
-                bHtml += `<td>=IFERROR(POWER(2, ${refAvgCol}${excelRowTracker}-${geneAvgCol}${excelRowTracker}), "")</td>`;
+                const deltaCol = getColLetter(geneStartColIdx + rep + 1);
+                const controlCol = getColLetter(geneStartColIdx + rep + 2);
+                const ddctCol = getColLetter(geneStartColIdx + rep + 3);
+                bHtml += `<td>=IFERROR(${geneAvgCol}${excelRowTracker}-${refAvgCol}${excelRowTracker},"")</td>`;
+                bHtml += excelRowTracker === 4 ? `<td>=IFERROR(AVERAGE(${deltaCol}$4:${deltaCol}$${controlEndRow}),"")</td>` : `<td></td>`;
+                bHtml += `<td>=${deltaCol}${excelRowTracker}-$${controlCol}$4</td>`;
+                bHtml += `<td>=2^(-${ddctCol}${excelRowTracker})</td>`;
                 bHtml += `<td class="norm-placeholder" data-gene-idx="${bIdx}">-</td>`;
             });
             bHtml += `</tr>`; excelRowTracker++;
@@ -576,9 +639,9 @@ function exportExcel() {
         if(gIdx === 0) controlAvgRowIndices.push(excelRowTracker);
         bHtml += `<tr style="background-color:#F0FFF4; font-weight:bold;"><td>组均值:</td><td colspan="${rep+1}"></td>`;
         finalGeneBundles.forEach((bundle, bIdx) => {
-            const rawCol = getColLetter((rep+3) + (bIdx*(rep+3)) + rep + 1);
-            const normCol = getColLetter((rep+3) + (bIdx*(rep+3)) + rep + 2);
-            bHtml += `<td colspan="${rep+1}"></td><td>=AVERAGE(${rawCol}${startRow}:${rawCol}${endRow})</td><td>=AVERAGE(${normCol}${startRow}:${normCol}${endRow})</td>`;
+            const rawCol = getColLetter((rep+3) + (bIdx*(rep+6)) + rep + 4);
+            const normCol = getColLetter((rep+3) + (bIdx*(rep+6)) + rep + 5);
+            bHtml += `<td colspan="${rep+4}"></td><td>=IFERROR(AVERAGE(${rawCol}${startRow}:${rawCol}${endRow}),"")</td><td>=AVERAGE(${normCol}${startRow}:${normCol}${endRow})</td>`;
         });
         bHtml += `</tr>`; excelRowTracker++;
     });
@@ -586,7 +649,7 @@ function exportExcel() {
     excelRowTracker += 1;
     bHtml += `<tr></tr><tr style="background:#f2f2f7; font-weight:bold;"><td colspan="2">显著性对比 (两两比较)</td><td colspan="${rep+1}"></td>`;
     finalGeneBundles.forEach(b => {
-        bHtml += `<td colspan="${rep+1}"></td><td colspan="2" style="background:#FFFF00; text-align:center;">${b.name} P值</td>`;
+        bHtml += `<td colspan="${rep+4}"></td><td colspan="2" style="background:#FFFF00; text-align:center;">${b.name} P值</td>`;
     });
     bHtml += `</tr>`;
     excelRowTracker++;
@@ -596,8 +659,8 @@ function exportExcel() {
             const gA = groupRangeInfo[i], gB = groupRangeInfo[j];
             bHtml += `<tr><td colspan="2" style="font-weight:bold;">${gA.name} vs ${gB.name}</td><td colspan="${rep+1}"></td>`;
             finalGeneBundles.forEach((b, bIdx) => {
-                const normCol = getColLetter((rep+3) + (bIdx*(rep+3)) + rep + 2);
-                bHtml += `<td colspan="${rep+1}"></td><td colspan="2" style="text-align:center;">=TTEST(${normCol}${gA.start}:${normCol}${gA.end}, ${normCol}${gB.start}:${normCol}${gB.end}, 2, 2)</td>`;
+                const normCol = getColLetter((rep+3) + (bIdx*(rep+6)) + rep + 5);
+                bHtml += `<td colspan="${rep+4}"></td><td colspan="2" style="text-align:center;">=TTEST(${normCol}${gA.start}:${normCol}${gA.end}, ${normCol}${gB.start}:${normCol}${gB.end}, 2, 2)</td>`;
             });
             bHtml += `</tr>`;
             excelRowTracker++;
@@ -608,8 +671,14 @@ function exportExcel() {
     const ctrlRow = controlAvgRowIndices[0];
     tempTable.querySelectorAll('.norm-placeholder').forEach(td => {
         const bIdx = parseInt(td.dataset.geneIdx); const row = td.parentElement.rowIndex + 1;
-        const rawCol = getColLetter((rep+3) + (bIdx*(rep+3)) + rep + 1);
-        td.innerText = `=${rawCol}${row}/${rawCol}$${ctrlRow}`;
+        const rawCol = getColLetter((rep+3) + (bIdx*(rep+6)) + rep + 4);
+        td.innerText = `=${rawCol}${row}/$${rawCol}$${ctrlRow}`;
+    });
+    tempTable.querySelectorAll('td').forEach(td => {
+        if (td.textContent.trim().startsWith('=')) {
+            const numberFormat = ctDigits ? '0.' + '0'.repeat(ctDigits) : '0';
+            td.setAttribute('style', (td.getAttribute('style') || '') + ';mso-number-format:"' + numberFormat + '";');
+        }
     });
     const htmlContent = `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40"><head><meta charset="utf-8"><style>table{border-collapse:collapse;} th,td{border:0.5pt solid #000;text-align:center;font-family:Arial;font-size:10pt;width:85px;white-space:nowrap;} td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){width:120px;}</style></head><body>${tempTable.outerHTML}</body></html>`;
     const blob = new Blob([new Uint8Array([0xEF, 0xBB, 0xBF]), htmlContent], { type: 'application/vnd.ms-excel;charset=utf-8' });
@@ -617,5 +686,6 @@ function exportExcel() {
     a.download = `qPCR报告_${new Date().getTime()}.xls`; a.click();
 }
 </script>
+<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"7939e04a4baf43c8b86a560f74aac60e","spa":2}' crossorigin="anonymous"></script>
 </body>
 </html>
